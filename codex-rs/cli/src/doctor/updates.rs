@@ -2,7 +2,7 @@
 //!
 //! Update diagnostics combine cached version metadata, install-channel hints,
 //! and bounded latest-version HTTP probes. It never executes package managers or
-//! other helpers selected by PATH; npm update targets are not verified.
+//! other helpers selected by PATH.
 
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -34,7 +34,6 @@ const MAX_VERSION_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const VERSION_FILE_NAME: &str = "version.json";
 const GITHUB_LATEST_RELEASE_URL: &str = "https://api.github.com/repos/solos/codex/releases/latest";
-const HOMEBREW_CASK_API_URL: &str = "https://formulae.brew.sh/api/cask/codex.json";
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const DESKTOP_UPDATE_URL: &str = "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 #[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
@@ -75,7 +74,7 @@ pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
         ClientRouteClass::Other,
     );
 
-    match fetch_latest_version(&client, &install_context).await {
+    match fetch_latest_github_release_version(&client).await {
         Ok(latest_version) => {
             details.push(format!("latest version: {latest_version}"));
             if is_newer(&latest_version, env!("CARGO_PKG_VERSION")) == Some(true) {
@@ -389,28 +388,12 @@ fn push_cached_version_details(details: &mut Vec<String>, version_file: &Path) {
 
 fn update_action_label(context: &InstallContext) -> &'static str {
     match &context.method {
-        InstallMethod::Npm => "npm install -g @openai/codex",
-        InstallMethod::Bun => "bun install -g @openai/codex",
-        InstallMethod::VitePlus => "vp install -g @openai/codex",
-        InstallMethod::Pnpm => "pnpm add -g @openai/codex",
-        InstallMethod::Brew => "brew upgrade --cask codex",
+        InstallMethod::Npm | InstallMethod::Bun | InstallMethod::VitePlus | InstallMethod::Pnpm => {
+            "manual fork release install"
+        }
+        InstallMethod::Brew => "manual fork release install",
         InstallMethod::Standalone { .. } => "standalone installer",
         InstallMethod::Other => "manual or unknown",
-    }
-}
-
-async fn fetch_latest_version(
-    client: &RouteAwareClientPool,
-    context: &InstallContext,
-) -> Result<String, String> {
-    match &context.method {
-        InstallMethod::Brew => fetch_homebrew_cask_version(client).await,
-        InstallMethod::Npm
-        | InstallMethod::Bun
-        | InstallMethod::VitePlus
-        | InstallMethod::Pnpm
-        | InstallMethod::Standalone { .. }
-        | InstallMethod::Other => fetch_latest_github_release_version(client).await,
     }
 }
 
@@ -423,21 +406,15 @@ async fn fetch_latest_github_release_version(
     }
 
     let info = http_get_json::<ReleaseInfo>(client, GITHUB_LATEST_RELEASE_URL).await?;
-    info.tag_name
-        .strip_prefix("rust-v")
-        .map(str::to_string)
-        .ok_or_else(|| format!("failed to parse latest tag {}", info.tag_name))
+    version_from_release_tag(&info.tag_name)
 }
 
-async fn fetch_homebrew_cask_version(client: &RouteAwareClientPool) -> Result<String, String> {
-    #[derive(Deserialize)]
-    struct HomebrewCaskInfo {
-        version: String,
-    }
-
-    http_get_json::<HomebrewCaskInfo>(client, HOMEBREW_CASK_API_URL)
-        .await
-        .map(|info| info.version)
+fn version_from_release_tag(tag_name: &str) -> Result<String, String> {
+    tag_name
+        .strip_prefix("rust-v")
+        .or_else(|| tag_name.strip_prefix('v'))
+        .map(str::to_string)
+        .ok_or_else(|| format!("failed to parse latest tag {tag_name}"))
 }
 
 async fn http_get_json<T>(client: &RouteAwareClientPool, url: &str) -> Result<T, String>
@@ -685,20 +662,33 @@ mod tests {
     }
 
     #[test]
+    fn release_tags_support_fork_and_upstream_prefixes() {
+        assert_eq!(
+            version_from_release_tag("v0.168.2"),
+            Ok("0.168.2".to_string())
+        );
+        assert_eq!(
+            version_from_release_tag("rust-v0.167.0"),
+            Ok("0.167.0".to_string())
+        );
+        assert!(version_from_release_tag("0.168.2").is_err());
+    }
+
+    #[test]
     fn update_action_labels_install_contexts() {
         assert_eq!(
             update_action_label(&InstallContext {
                 method: InstallMethod::Npm,
                 package_layout: None,
             }),
-            "npm install -g @openai/codex"
+            "manual fork release install"
         );
         assert_eq!(
             update_action_label(&InstallContext {
                 method: InstallMethod::Pnpm,
                 package_layout: None,
             }),
-            "pnpm add -g @openai/codex"
+            "manual fork release install"
         );
         assert_eq!(
             update_action_label(&InstallContext {

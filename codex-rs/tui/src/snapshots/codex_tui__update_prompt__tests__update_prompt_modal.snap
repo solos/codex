@@ -1,12 +1,15 @@
 ---
 source: tui/src/update_prompt.rs
+assertion_line: 301
 expression: terminal.backend()
 ---
 
-  Update available · 0.0.0 → 9.9.9
+  Update available · 0.167.1 → 9.9.9
   Release notes: https://github.com/solos/codex/releases/latest
 
-› 1. Update now (runs `npm install -g @openai/codex`)                           
+› 1. Update now (runs `sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/ 
+     solos/codex/main/scripts/install/install.sh) && CODEX_NON_INTERACTIVE=1    
+     eval "$s"'`)                                                               
   2. Skip
   3. Skip until next version
 
