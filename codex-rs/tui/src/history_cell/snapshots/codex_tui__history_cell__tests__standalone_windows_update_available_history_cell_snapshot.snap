@@ -4,7 +4,7 @@ assertion_line: 1325
 expression: rendered
 ---
 ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ✨ Update available! 0.167.1 -> 9.9.9                                                                      │
+│ ✨ Update available! 0.2.0 -> 9.9.9                                                                      │
 │ Run powershell -ExecutionPolicy Bypass -c '$env:CODEX_NON_INTERACTIVE=1; irm                               │
 │ https://raw.githubusercontent.com/solos/codex/main/scripts/install/install.ps1 | iex' to update.           │
 │                                                                                                            │
