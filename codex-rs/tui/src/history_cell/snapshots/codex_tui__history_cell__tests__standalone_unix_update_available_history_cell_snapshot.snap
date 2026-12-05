@@ -4,7 +4,7 @@ assertion_line: 1316
 expression: rendered
 ---
 ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ✨ Update available! 0.2.0 -> 9.9.9                                                                      │
+│ ✨ Update available! 0.2.1 -> 9.9.9                                                                      │
 │ Run sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/solos/codex/main/scripts/install/install.sh)   │
 │ && CODEX_NON_INTERACTIVE=1 eval "$s"' to update.                                                           │
 │                                                                                                            │
