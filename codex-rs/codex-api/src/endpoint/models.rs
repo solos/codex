@@ -10,8 +10,29 @@ use codex_protocol::openai_models::ModelsResponse;
 use http::HeaderMap;
 use http::Method;
 use http::header::ETAG;
+use serde::Deserialize;
 use std::sync::Arc;
 use url::Url;
+
+/// Models returned by an OpenAI-compatible `/models` endpoint.
+///
+/// Codex-native catalogs include full model metadata, while third-party
+/// OpenAI-compatible providers commonly return only model IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListedModels {
+    Catalog(Vec<ModelInfo>),
+    Ids(Vec<String>),
+}
+
+#[derive(Deserialize)]
+struct OpenAiModelListResponse {
+    data: Vec<OpenAiModel>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiModel {
+    id: String,
+}
 
 pub struct ModelsClient<T: HttpTransport> {
     session: EndpointSession<T>,
@@ -76,18 +97,36 @@ impl<T: HttpTransport> ModelsClient<T> {
         let (body, header_etag) = self
             .list_models_raw(request_url, extra_headers, response_body_limit_bytes)
             .await?;
-        let ModelsResponse { models } =
-            serde_json::from_slice::<ModelsResponse>(&body).map_err(|e| {
-                ApiError::Stream(format!(
-                    "failed to decode models response: {:?} at line {} column {} (body: {} bytes)",
-                    e.classify(),
-                    e.line(),
-                    e.column(),
-                    body.len()
-                ))
-            })?;
+        let ModelsResponse { models } = serde_json::from_slice::<ModelsResponse>(&body)
+            .map_err(|error| models_decode_error(&body, error))?;
 
         Ok((models, header_etag))
+    }
+
+    /// Fetches models from either a Codex-native catalog or an OpenAI-compatible model list.
+    ///
+    /// The native shape is tried first because it contains richer metadata. If it
+    /// does not match, `{ "data": [{ "id": "..." }] }` is accepted for third-party
+    /// OpenAI-compatible providers.
+    pub async fn list_models_compatible(
+        &self,
+        request_url: String,
+        extra_headers: HeaderMap,
+        response_body_limit_bytes: Option<usize>,
+    ) -> Result<(ListedModels, Option<String>), ApiError> {
+        let (body, header_etag) = self
+            .list_models_raw(request_url, extra_headers, response_body_limit_bytes)
+            .await?;
+        if let Ok(ModelsResponse { models }) = serde_json::from_slice::<ModelsResponse>(&body) {
+            return Ok((ListedModels::Catalog(models), header_etag));
+        }
+        let OpenAiModelListResponse { data } =
+            serde_json::from_slice::<OpenAiModelListResponse>(&body)
+                .map_err(|error| models_decode_error(&body, error))?;
+        Ok((
+            ListedModels::Ids(data.into_iter().map(|model| model.id).collect()),
+            header_etag,
+        ))
     }
 
     /// Fetches a catalog using the provider's auth and retry policy without decoding it.
@@ -122,6 +161,16 @@ impl<T: HttpTransport> ModelsClient<T> {
 
         Ok((resp.body, header_etag))
     }
+}
+
+fn models_decode_error(body: &[u8], error: serde_json::Error) -> ApiError {
+    ApiError::Stream(format!(
+        "failed to decode models response: {:?} at line {} column {} (body: {} bytes)",
+        error.classify(),
+        error.line(),
+        error.column(),
+        body.len()
+    ))
 }
 
 #[cfg(test)]

@@ -97,6 +97,14 @@ fn is_h1_heading(line: &str) -> bool {
 /// Build a minimal fallback model descriptor for missing/unknown slugs.
 pub fn model_info_from_slug(slug: &str) -> ModelInfo {
     warn!("Unknown model {slug} is used. This will use fallback model metadata.");
+    model_info_from_catalog_slug(slug)
+}
+
+/// Build fallback metadata for a model discovered from a provider catalog.
+///
+/// Unlike configured unknown models, discovered catalog entries are expected and
+/// their visibility is supplied by the catalog caller.
+pub fn model_info_from_catalog_slug(slug: &str) -> ModelInfo {
     ModelInfo {
         slug: slug.to_string(),
         display_name: slug.to_string(),

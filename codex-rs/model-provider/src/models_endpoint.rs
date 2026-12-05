@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use codex_api::AgentIdentityTelemetry;
+use codex_api::ListedModels;
 use codex_api::ModelsClient;
 use codex_api::RequestTelemetry;
 use codex_api::ReqwestTransport;
@@ -30,9 +31,12 @@ use codex_models_manager::ModelCatalogOriginator;
 use codex_models_manager::manager::ModelsEndpointClient;
 use codex_models_manager::manager::ModelsEndpointFuture;
 use codex_models_manager::manager::ModelsEndpointResponse;
+use codex_models_manager::model_info::model_info_from_catalog_slug;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CoreResult;
+use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::ModelVisibility;
 use codex_response_debug_context::extract_response_debug_context;
 use codex_response_debug_context::telemetry_transport_error_message;
 use codex_runtime_agent_instance::RuntimeAuthManager;
@@ -238,7 +242,7 @@ impl OpenAiModelsEndpoint {
             agent_identity_telemetry,
             auth_env: self.auth_env(),
         });
-        let (models, etag) = {
+        let (listed_models, etag) = {
             let transport = self
                 .transport_builder
                 .build(http_client_factory, request_url.clone())
@@ -246,7 +250,7 @@ impl OpenAiModelsEndpoint {
             let client = ModelsClient::new(transport, api_provider, api_auth)
                 .with_telemetry(Some(request_telemetry));
             client
-                .list_models(
+                .list_models_compatible(
                     request_url,
                     HeaderMap::new(),
                     /*response_body_limit_bytes*/ None,
@@ -269,7 +273,17 @@ impl OpenAiModelsEndpoint {
                     map_api_error(error)
                 })
         }?;
-        if self.provider_info.model_catalog_url.is_some() {
+        let validates_models = self.provider_info.model_catalog_url.is_some()
+            || matches!(&listed_models, ListedModels::Ids(_));
+        let models = match listed_models {
+            ListedModels::Catalog(models) => models,
+            ListedModels::Ids(ids) => ids
+                .into_iter()
+                .enumerate()
+                .map(|(priority, id)| model_info_from_openai_model_id(id, priority))
+                .collect(),
+        };
+        if validates_models {
             let mut slugs = HashSet::new();
             if models
                 .iter()
@@ -296,6 +310,15 @@ impl OpenAiModelsEndpoint {
     }
 }
 
+fn model_info_from_openai_model_id(id: String, priority: usize) -> ModelInfo {
+    let mut model = model_info_from_catalog_slug(&id);
+    model.display_name = id;
+    model.visibility = ModelVisibility::List;
+    model.supported_in_api = true;
+    model.priority = i32::try_from(priority).unwrap_or(i32::MAX);
+    model
+}
+
 impl ModelsEndpointClient for OpenAiModelsEndpoint {
     fn for_originator(
         &self,
@@ -318,8 +341,7 @@ impl ModelsEndpointClient for OpenAiModelsEndpoint {
     }
 
     fn supports_api_key_models(&self) -> bool {
-        self.provider_info.model_catalog_url.is_some()
-            || (self.provider_info.is_openai() && self.provider_info.base_url.is_none())
+        self.provider_info.model_catalog_url.is_some() || self.provider_info.is_openai()
     }
 
     fn has_provider_api_key(&self) -> bool {
@@ -584,7 +606,7 @@ mod tests {
                 "test-api-key",
                 "OpenAI",
                 Some("https://example.com/codex"),
-                None,
+                Some("https://example.com/codex/models"),
                 "https://example.com/codex",
             ),
             (
@@ -612,7 +634,7 @@ mod tests {
                 "sk-proj-fedramp-synthetic-test-key",
                 "OpenAI",
                 Some("https://example.com/codex"),
-                None,
+                Some("https://example.com/codex/models"),
                 "https://example.com/codex",
             ),
             (
@@ -656,6 +678,62 @@ mod tests {
                 inference_url
             );
         }
+    }
+
+    #[tokio::test]
+    async fn custom_openai_base_url_discovers_openai_compatible_models() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", "Bearer custom-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "object": "list",
+                "data": [
+                    {"id": "custom-chat-model", "object": "model"},
+                    {"id": "custom-reasoning-model", "object": "model"}
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth_manager =
+            AuthManager::from_auth_for_testing(CodexAuth::from_api_key("custom-key"));
+        let endpoint = Arc::new(OpenAiModelsEndpoint::new(
+            ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri()))),
+            Some(auth_manager.clone()),
+            /*gateway_auth_manager*/ None,
+        ));
+        let manager = OpenAiModelsManager::new_without_cache(endpoint, Some(auth_manager));
+        manager.set_api_key_model_discovery_enabled(/*enabled*/ true);
+
+        let catalog = manager
+            .raw_model_catalog(
+                RefreshStrategy::Online,
+                HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+            )
+            .await;
+
+        assert_eq!(
+            catalog
+                .models
+                .iter()
+                .map(|model| model.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["custom-chat-model", "custom-reasoning-model"]
+        );
+        assert!(catalog.models.iter().all(|model| {
+            model.visibility == ModelVisibility::List
+                && model.supported_in_api
+                && model.used_fallback_model_metadata
+        }));
+        let model_info = manager
+            .get_model_info("custom-chat-model", &Default::default())
+            .await;
+        assert_eq!(model_info.slug, "custom-chat-model");
+        assert_eq!(model_info.display_name, "custom-chat-model");
+        assert_eq!(model_info.visibility, ModelVisibility::List);
+        assert!(model_info.supported_in_api);
+        assert!(model_info.used_fallback_model_metadata);
     }
 
     #[tokio::test]

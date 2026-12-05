@@ -150,9 +150,11 @@ pub struct ModelProviderInfo {
     pub name: String,
     /// Base URL for the provider's OpenAI-compatible API.
     pub base_url: Option<String>,
-    /// Optional full URL for a Codex-native model catalog. When unset, OpenAI discovery
-    /// uses the Codex backend unless `base_url` overrides the inference endpoint.
-    /// The endpoint must serve the Codex catalog format, not the public `/v1/models` API.
+    /// Optional full URL for a model catalog. When unset, built-in OpenAI discovery
+    /// uses the Codex backend unless a base URL override is configured; otherwise
+    /// discovery uses the provider's base URL.
+    /// The endpoint may serve Codex-native catalog metadata or an OpenAI-compatible
+    /// `{ "data": [{ "id": "..." }] }` model list.
     ///
     /// For built-in OpenAI, set this under `[model_providers.openai]`; other non-default
     /// provider overrides are rejected. The URL must use HTTPS and an allowed ChatGPT

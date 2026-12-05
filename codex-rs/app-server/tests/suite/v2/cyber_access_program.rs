@@ -647,8 +647,7 @@ async fn start_api_key_app(home: &Path, server: &MockServer) -> Result<TestAppSe
         .respond_with(ResponseTemplate::new(/*s*/ 426))
         .mount(server)
         .await;
-    // The existing inference override disables remote catalog discovery. Forwarding
-    // must therefore work without granting programs through a test catalog.
+    // Keep this test catalog-free so forwarding does not depend on model discovery.
     std::fs::write(
         home.join("config.toml"),
         format!(

@@ -44,7 +44,7 @@ const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
 #[test_case(None, Some(true), true; "app rollout")]
 #[test_case(Some(false), Some(true), true; "user opt out")]
 #[test_case(Some(true), Some(false), true; "user opt in")]
-#[test_case(Some(true), Some(false), false; "base URL without catalog opt in")]
+#[test_case(Some(true), Some(false), false; "base URL without explicit catalog")]
 #[tokio::test]
 async fn api_key_model_discovery_startup_enablement_respects_user_config(
     user_enablement: Option<bool>,
@@ -159,7 +159,7 @@ requires_openai_auth = true
             },
         })
         .await?;
-    let enabled = user_enablement.or(app_enablement).unwrap_or(true) && catalog_opt_in;
+    let enabled = user_enablement.or(app_enablement).unwrap_or(true);
     let expected: &[ModelPreset] = if enabled {
         &remote
     } else if catalog_opt_in {
@@ -176,17 +176,78 @@ requires_openai_auth = true
             next_cursor: None,
         }
     );
-    // Only startup opt-outs prevent fetches before the app sends its enablement.
-    if user_enablement == Some(false) || !catalog_opt_in {
-        assert!(
-            server
-                .received_requests()
-                .await
-                .expect("request recording is enabled")
-                .iter()
-                .all(|request| request.url.path() != "/v1/models")
-        );
-    }
+    let received_models_request = server
+        .received_requests()
+        .await
+        .expect("request recording is enabled")
+        .iter()
+        .any(|request| request.url.path() == "/v1/models");
+    assert_eq!(received_models_request, enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn api_key_custom_openai_base_url_discovers_openai_compatible_models() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer test-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [
+                {"id": "custom-chat-model", "object": "model"},
+                {"id": "custom-reasoning-model", "object": "model"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        format!(
+            "cli_auth_credentials_store = \"file\"\nopenai_base_url = \"{}/v1\"\n",
+            server.uri()
+        ),
+    )?;
+    login_with_api_key(
+        codex_home.path(),
+        "test-key",
+        AuthCredentialsStoreMode::File,
+        AuthKeyringBackendKind::default(),
+    )?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .with_env_overrides(&[("OPENAI_API_KEY", None), ("CODEX_API_KEY", None)])
+        .build_initialized()
+        .await?;
+
+    let response: ModelListResponse = mcp
+        .request(|request_id| ClientRequest::ModelList {
+            request_id,
+            params: ModelListParams {
+                limit: Some(100),
+                include_hidden: Some(true),
+                cursor: None,
+            },
+        })
+        .await?;
+
+    assert_eq!(
+        response
+            .data
+            .iter()
+            .map(|model| model.model.as_str())
+            .collect::<Vec<_>>(),
+        vec!["custom-chat-model", "custom-reasoning-model"]
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("request recording is enabled")
+            .iter()
+            .any(|request| request.url.path() == "/v1/models")
+    );
     Ok(())
 }
 

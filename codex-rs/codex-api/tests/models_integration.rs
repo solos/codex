@@ -1,4 +1,5 @@
 use codex_api::AuthProvider;
+use codex_api::ListedModels;
 use codex_api::ModelsClient;
 use codex_api::Provider;
 use codex_api::RetryConfig;
@@ -213,4 +214,47 @@ async fn models_client_hits_models_endpoint() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].method, Method::GET.as_str());
     assert_eq!(received[0].url.path(), "/api/codex/models");
+}
+
+#[tokio::test]
+async fn models_client_accepts_openai_compatible_model_ids() {
+    let server = MockServer::start().await;
+    let base_url = format!("{}/v1", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [
+                {"id": "custom-chat-model", "object": "model"},
+                {"id": "custom-reasoning-model", "object": "model"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let transport = ReqwestTransport::from_http_client(
+        HttpClientBuilder::new()
+            .build_direct()
+            .expect("test HTTP client should build"),
+    );
+    let provider = provider(&base_url);
+    let request_url = ModelsClient::<ReqwestTransport>::request_url(&provider, "0.1.0");
+    let client = ModelsClient::new(transport, provider, Arc::new(DummyAuth));
+
+    let (models, _) = client
+        .list_models_compatible(
+            request_url,
+            HeaderMap::new(),
+            /*response_body_limit_bytes*/ None,
+        )
+        .await
+        .expect("compatible models request should succeed");
+
+    assert_eq!(
+        models,
+        ListedModels::Ids(vec![
+            "custom-chat-model".to_string(),
+            "custom-reasoning-model".to_string()
+        ])
+    );
 }
